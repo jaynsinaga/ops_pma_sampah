@@ -9,7 +9,7 @@ date_default_timezone_set('Asia/Jakarta');
 // ==========================================
 // 1. KONEKSI DATABASE
 // ==========================================
-require_once '../../config/database.php';
+require_once __DIR__ . '/database.php';
 
 $pesan_sukses = $_SESSION['flash_sukses'] ?? '';
 $pesan_error  = $_SESSION['flash_error'] ?? '';
