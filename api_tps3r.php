@@ -1,9 +1,14 @@
 <?php
-// Header wajib untuk REST API & CORS (agar bisa diakses dari domain/aplikasi lain)
 header("Content-Type: application/json; charset=UTF-8");
 header("Access-Control-Allow-Origin: *");
-header("Access-Control-Allow-Methods: GET");
+header("Access-Control-Allow-Methods: GET, OPTIONS");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-KEY, X-Requested-With");
 
+// Tangani preflight request dari browser
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(200);
+    exit;
+}
 date_default_timezone_set('Asia/Jakarta');
 require_once __DIR__ . '/database.php';
 
