@@ -439,8 +439,12 @@ if ($is_logged_in) {
     // ========================================================
     // KALKULASI KHUSUS USER DLH (KPI BIAYA, PENGIRIMAN & CHART)
     // ========================================================
+    $dlh_biaya_reguler    = 0;
+    $dlh_biaya_event      = 0;
     $dlh_total_biaya      = 0;
     $dlh_total_pengiriman = count($data_sampah);
+    $dlh_armada_reguler   = 0;
+    $dlh_armada_event     = 0;
     $dlh_total_armada     = 0;
     $reguler_billed_keys  = [];
 
@@ -475,21 +479,25 @@ if ($is_logged_in) {
 
         $dlh_total_armada += $armada;
 
-        // 1. Kalkulasi Total Biaya dari pma_master_tps (tarif_reguler per bulan/TPS, tarif_event per armada)
+        // 1. Kalkulasi Total Biaya & Rincian Armada (Reguler vs Event)
         if ($row['asal_sampah'] === 'reguler') {
+            $dlh_armada_reguler += $armada;
+
             $ym_key = $row['id_tps'] . '_' . date('Y-m', strtotime($row['created_at']));
             if (!isset($reguler_billed_keys[$ym_key])) {
                 $biaya_reg = (isset($row['total_biaya']) && floatval($row['total_biaya']) > 0)
                     ? floatval($row['total_biaya'])
                     : $tarif_reg;
-                $dlh_total_biaya += $biaya_reg;
+                $dlh_biaya_reguler += $biaya_reg;
                 $reguler_billed_keys[$ym_key] = true;
             }
         } else {
+            $dlh_armada_event += $armada;
+
             $biaya_row = (isset($row['total_biaya']) && floatval($row['total_biaya']) > 0)
                 ? floatval($row['total_biaya'])
                 : ($tarif_evt * $armada);
-            $dlh_total_biaya += $biaya_row;
+            $dlh_biaya_event += $biaya_row;
         }
 
         // 2. Aggregasi Data Tren Pengiriman (Bar Chart)
@@ -531,6 +539,8 @@ if ($is_logged_in) {
         $tps_comparison_map[$id_tps_row]['total_kg']  += $t_kg;
         $tps_comparison_map[$id_tps_row]['ritase']    += 1;
     }
+
+    $dlh_total_biaya = $dlh_biaya_reguler + $dlh_biaya_event;
 
     // Siapkan Array JSON untuk Chart.js
     $chart_tren_labels = array_column($tren_map, 'label');
@@ -811,7 +821,7 @@ if ($is_logged_in) {
                 </div>
             </div>
 
-            <!-- KPI TAMBAHAN KHUSUS USER DLH (TOTAL BIAYA & TOTAL PENGIRIMAN) -->
+            <!-- KPI TAMBAHAN KHUSUS USER DLH (RINCIAN ESTIMASI BIAYA & TOTAL PENGIRIMAN) -->
             <?php if ($user_role === 'DLH'): ?>
                 <?php
                 // Label periode dinamis sesuai filter aktif
@@ -830,13 +840,13 @@ if ($is_logged_in) {
                 ?>
                 <div class="row g-3 mb-4">
                     <div class="col-md-6">
-                        <div class="card app-card p-3 border-start border-4 border-info h-100 m-0 d-flex flex-row align-items-center justify-content-between">
+                        <div class="card app-card p-3 border-start border-4 border-primary h-100 m-0 d-flex flex-row align-items-center justify-content-between">
                             <div>
-                                <small class="text-muted fw-bold d-block text-uppercase">Total Biaya (<?= htmlspecialchars($periode_label) ?>)</small>
-                                <h3 class="fw-bold mb-0 text-info fs-4 mt-1">Rp <?= number_format($dlh_total_biaya, 0, ',', '.') ?></h3>
-                                <small class="text-muted" style="font-size: 0.78rem;">Berdasarkan tarif reguler &amp; event seluruh TPS3R.</small>
+                                <small class="text-muted fw-bold d-block text-uppercase">Rincian Estimasi Biaya (<?= htmlspecialchars($periode_label) ?>)</small>
+                                <h3 class="fw-bold mb-0 text-primary fs-4 mt-1">Rp <?= number_format($dlh_total_biaya, 0, ',', '.') ?></h3>
+                                <small class="text-muted" style="font-size: 0.78rem;">Reguler: Rp <?= number_format($dlh_biaya_reguler, 0, ',', '.') ?> &bull; Event: Rp <?= number_format($dlh_biaya_event, 0, ',', '.') ?></small>
                             </div>
-                            <div class="bg-info-subtle text-info rounded-circle d-flex align-items-center justify-content-center" style="width: 48px; height: 48px; flex-shrink: 0;">
+                            <div class="bg-primary-subtle text-primary rounded-circle d-flex align-items-center justify-content-center" style="width: 48px; height: 48px; flex-shrink: 0;">
                                 <i class="fa-solid fa-money-bill-wave fs-4"></i>
                             </div>
                         </div>
@@ -846,9 +856,9 @@ if ($is_logged_in) {
                             <div>
                                 <small class="text-muted fw-bold d-block text-uppercase">Total Pengiriman (<?= htmlspecialchars($periode_label) ?>)</small>
                                 <h3 class="fw-bold mb-0 text-dark fs-4 mt-1">
-                                    <?= number_format($dlh_total_pengiriman, 0, ',', '.') ?> <small class="fs-6 fw-normal text-muted">Pengiriman</small>
+                                    <?= number_format($dlh_total_pengiriman, 0, ',', '.') ?> <small class="fs-6 fw-normal text-muted">Pengiriman (<?= number_format($dlh_total_armada, 0, ',', '.') ?> Armada)</small>
                                 </h3>
-                                <small class="text-muted" style="font-size: 0.78rem;">Total <?= number_format($dlh_total_armada, 0, ',', '.') ?> Armada beroperasi</small>
+                                <small class="text-muted" style="font-size: 0.78rem;">Reguler: <?= number_format($dlh_armada_reguler, 0, ',', '.') ?> Armada &bull; Event: <?= number_format($dlh_armada_event, 0, ',', '.') ?> Armada</small>
                             </div>
                             <div class="bg-dark-subtle text-dark rounded-circle d-flex align-items-center justify-content-center" style="width: 48px; height: 48px; flex-shrink: 0;">
                                 <i class="fa-solid fa-truck-fast fs-4"></i>
