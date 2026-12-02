@@ -9,7 +9,7 @@ date_default_timezone_set('Asia/Jakarta');
 // ==========================================
 // 1. KONEKSI DATABASE
 // ==========================================
-require_once __DIR__ . '/database.php';
+require_once '../../config/database.php';
 
 $pesan_sukses = $_SESSION['flash_sukses'] ?? '';
 $pesan_error  = $_SESSION['flash_error'] ?? '';
@@ -148,7 +148,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $dir_upload = "uploads_tps/";
             if (!is_dir($dir_upload)) mkdir($dir_upload, 0777, true);
 
-            // UTAMAKAN HASIL KOMPRESI BASE64 JS DARI BROWSER HP
             if (!empty($_POST['bukti_foto_resized'])) {
                 $base64_data = $_POST['bukti_foto_resized'];
                 if (preg_match('/^data:image\/(\w+);base64,/', $base64_data, $type)) {
@@ -160,7 +159,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     }
                 }
             } else {
-                // FALLBACK MODEL LAMA JIKA BASE64 KOSONG
                 $file_upload = null;
                 if (isset($_FILES['bukti_foto_file']) && $_FILES['bukti_foto_file']['error'] === UPLOAD_ERR_OK) {
                     $file_upload = $_FILES['bukti_foto_file'];
@@ -295,7 +293,8 @@ if ($is_logged_in) {
     $f_petugas  = $_GET['filter_petugas'] ?? '';
     $f_kategori = $_GET['filter_kategori'] ?? '';
 
-    $sql_sampah = "SELECT s.*, t.nama_tps, u.nama_petugas, u.username AS username_petugas
+    // Ambil juga kolom tarif_reguler dan tarif_event dari pma_master_tps
+    $sql_sampah = "SELECT s.*, t.nama_tps, t.tarif_reguler, t.tarif_event, u.nama_petugas, u.username AS username_petugas
                    FROM pma_sampah s 
                    JOIN pma_master_tps t ON s.id_tps = t.id_tps 
                    LEFT JOIN pma_users_tps u ON s.user_id = u.id_user
@@ -351,15 +350,23 @@ if ($is_logged_in) {
         });
 
         $data_sampah_invoice = [];
-        $is_first = true;
+        $reguler_billed_pdf = [];
         foreach ($filtered_data as $row) {
+            $tarif_reg = floatval($row['tarif_reguler'] ?? 0);
+            $tarif_evt = floatval($row['tarif_event'] ?? 0);
+            $armada    = max(1, intval($row['jumlah_armada'] ?? 1));
+
             if ($jenis === 'reguler') {
-                $row['total_biaya'] = $is_first ? 4000000 : 0;
-                $is_first = false;
+                $ym_key = $row['id_tps'] . '_' . date('Y-m', strtotime($row['created_at']));
+                if (!isset($reguler_billed_pdf[$ym_key])) {
+                    $row['total_biaya'] = $tarif_reg;
+                    $reguler_billed_pdf[$ym_key] = true;
+                } else {
+                    $row['total_biaya'] = 0;
+                }
             } else {
-                if (!isset($row['total_biaya'])) {
-                    $tot_kg = $row['berat_organik'] + $row['berat_anorganik'] + $row['berat_residu'] + $row['berat_lainnya'];
-                    $row['total_biaya'] = $tot_kg * 1500;
+                if (!isset($row['total_biaya']) || floatval($row['total_biaya']) <= 0) {
+                    $row['total_biaya'] = $tarif_evt * $armada;
                 }
             }
             $data_sampah_invoice[] = $row;
@@ -422,12 +429,119 @@ if ($is_logged_in) {
         exit;
     }
 
-    // Kalkulasi KPI Cards
+    // Kalkulasi KPI Cards Standar
     $tot_org     = array_sum(array_column($data_sampah, 'berat_organik'));
     $tot_anorg   = array_sum(array_column($data_sampah, 'berat_anorganik'));
     $tot_residu  = array_sum(array_column($data_sampah, 'berat_residu'));
     $tot_lainnya = array_sum(array_column($data_sampah, 'berat_lainnya'));
     $tot_keseluruhan = $tot_org + $tot_anorg + $tot_residu + $tot_lainnya;
+
+    // ========================================================
+    // KALKULASI KHUSUS USER DLH (KPI BIAYA, PENGIRIMAN & CHART)
+    // ========================================================
+    $dlh_total_biaya      = 0;
+    $dlh_total_pengiriman = count($data_sampah);
+    $dlh_total_armada     = 0;
+    $reguler_billed_keys  = [];
+
+    $tren_map             = [];
+    $tps_comparison_map   = [];
+
+    // Inisialisasi seluruh master TPS agar TPS dengan 0 pengiriman tetap terlihat perbandingannya
+    if ($user_role === 'DLH' && !empty($data_master_tps)) {
+        foreach ($data_master_tps as $m_tps) {
+            if (!empty($f_tps) && $m_tps['id_tps'] != $f_tps) continue;
+            $tps_comparison_map[$m_tps['id_tps']] = [
+                'nama_tps'  => $m_tps['nama_tps'],
+                'organik'   => 0,
+                'anorganik' => 0,
+                'residu'    => 0,
+                'lainnya'   => 0,
+                'total_kg'  => 0,
+                'ritase'    => 0
+            ];
+        }
+    }
+
+    // Urutkan data kronologis (ASC) sementara untuk penyusunan tren chart
+    $data_sampah_asc = array_reverse($data_sampah);
+    $is_grouped_by_month = empty($f_bulan) && empty($f_mulai) && empty($f_akhir);
+
+    foreach ($data_sampah_asc as $row) {
+        $t_kg      = floatval($row['berat_organik']) + floatval($row['berat_anorganik']) + floatval($row['berat_residu']) + floatval($row['berat_lainnya']);
+        $armada    = max(1, intval($row['jumlah_armada'] ?? 1));
+        $tarif_reg = floatval($row['tarif_reguler'] ?? 0);
+        $tarif_evt = floatval($row['tarif_event'] ?? 0);
+
+        $dlh_total_armada += $armada;
+
+        // 1. Kalkulasi Total Biaya dari pma_master_tps (tarif_reguler per bulan/TPS, tarif_event per armada)
+        if ($row['asal_sampah'] === 'reguler') {
+            $ym_key = $row['id_tps'] . '_' . date('Y-m', strtotime($row['created_at']));
+            if (!isset($reguler_billed_keys[$ym_key])) {
+                $biaya_reg = (isset($row['total_biaya']) && floatval($row['total_biaya']) > 0)
+                    ? floatval($row['total_biaya'])
+                    : $tarif_reg;
+                $dlh_total_biaya += $biaya_reg;
+                $reguler_billed_keys[$ym_key] = true;
+            }
+        } else {
+            $biaya_row = (isset($row['total_biaya']) && floatval($row['total_biaya']) > 0)
+                ? floatval($row['total_biaya'])
+                : ($tarif_evt * $armada);
+            $dlh_total_biaya += $biaya_row;
+        }
+
+        // 2. Aggregasi Data Tren Pengiriman (Bar Chart)
+        if ($is_grouped_by_month) {
+            $t_key   = date('Y-m', strtotime($row['created_at']));
+            $t_label = date('M Y', strtotime($row['created_at']));
+        } else {
+            $t_key   = date('Y-m-d', strtotime($row['created_at']));
+            $t_label = date('d M', strtotime($row['created_at']));
+        }
+
+        if (!isset($tren_map[$t_key])) {
+            $tren_map[$t_key] = [
+                'label'  => $t_label,
+                'ritase' => 0,
+                'berat'  => 0
+            ];
+        }
+        $tren_map[$t_key]['ritase'] += 1;
+        $tren_map[$t_key]['berat']  += $t_kg;
+
+        // 3. Aggregasi Kinerja TPS3R (Comparison Chart)
+        $id_tps_row = $row['id_tps'];
+        if (!isset($tps_comparison_map[$id_tps_row])) {
+            $tps_comparison_map[$id_tps_row] = [
+                'nama_tps'  => $row['nama_tps'],
+                'organik'   => 0,
+                'anorganik' => 0,
+                'residu'    => 0,
+                'lainnya'   => 0,
+                'total_kg'  => 0,
+                'ritase'    => 0
+            ];
+        }
+        $tps_comparison_map[$id_tps_row]['organik']   += floatval($row['berat_organik']);
+        $tps_comparison_map[$id_tps_row]['anorganik'] += floatval($row['berat_anorganik']);
+        $tps_comparison_map[$id_tps_row]['residu']    += floatval($row['berat_residu']);
+        $tps_comparison_map[$id_tps_row]['lainnya']   += floatval($row['berat_lainnya']);
+        $tps_comparison_map[$id_tps_row]['total_kg']  += $t_kg;
+        $tps_comparison_map[$id_tps_row]['ritase']    += 1;
+    }
+
+    // Siapkan Array JSON untuk Chart.js
+    $chart_tren_labels = array_column($tren_map, 'label');
+    $chart_tren_ritase = array_column($tren_map, 'ritase');
+    $chart_tren_berat  = array_column($tren_map, 'berat');
+
+    $chart_tps_labels    = array_column($tps_comparison_map, 'nama_tps');
+    $chart_tps_organik   = array_column($tps_comparison_map, 'organik');
+    $chart_tps_anorganik = array_column($tps_comparison_map, 'anorganik');
+    $chart_tps_residu    = array_column($tps_comparison_map, 'residu');
+    $chart_tps_lainnya   = array_column($tps_comparison_map, 'lainnya');
 }
 ?>
 
@@ -663,6 +777,7 @@ if ($is_logged_in) {
                 </div>
             <?php endif; ?>
 
+            <!-- KPI CARDS -->
             <div class="row g-3 mb-4 row-cols-2 row-cols-md-5">
                 <div class="col">
                     <div class="card app-card p-3 border-start border-4 border-primary h-100 m-0 bg-primary-subtle">
@@ -696,6 +811,53 @@ if ($is_logged_in) {
                 </div>
             </div>
 
+            <!-- KPI TAMBAHAN KHUSUS USER DLH (TOTAL BIAYA & TOTAL PENGIRIMAN) -->
+            <?php if ($user_role === 'DLH'): ?>
+                <?php
+                // Label periode dinamis sesuai filter aktif
+                $periode_label = 'Semua Waktu';
+                if (!empty($f_mulai) && !empty($f_akhir)) {
+                    $periode_label = date('d/m/Y', strtotime($f_mulai)) . ' - ' . date('d/m/Y', strtotime($f_akhir));
+                } elseif (!empty($f_mulai)) {
+                    $periode_label = 'Mulai ' . date('d/m/Y', strtotime($f_mulai));
+                } elseif (!empty($f_akhir)) {
+                    $periode_label = 'S/d ' . date('d/m/Y', strtotime($f_akhir));
+                } elseif (!empty($f_bulan) && !empty($f_tahun)) {
+                    $periode_label = date('F', mktime(0, 0, 0, $f_bulan, 10)) . ' ' . $f_tahun;
+                } elseif (!empty($f_tahun)) {
+                    $periode_label = 'Tahun ' . $f_tahun;
+                }
+                ?>
+                <div class="row g-3 mb-4">
+                    <div class="col-md-6">
+                        <div class="card app-card p-3 border-start border-4 border-info h-100 m-0 d-flex flex-row align-items-center justify-content-between">
+                            <div>
+                                <small class="text-muted fw-bold d-block text-uppercase">Total Biaya (<?= htmlspecialchars($periode_label) ?>)</small>
+                                <h3 class="fw-bold mb-0 text-info fs-4 mt-1">Rp <?= number_format($dlh_total_biaya, 0, ',', '.') ?></h3>
+                                <small class="text-muted" style="font-size: 0.78rem;">Berdasarkan tarif reguler &amp; event seluruh TPS3R.</small>
+                            </div>
+                            <div class="bg-info-subtle text-info rounded-circle d-flex align-items-center justify-content-center" style="width: 48px; height: 48px; flex-shrink: 0;">
+                                <i class="fa-solid fa-money-bill-wave fs-4"></i>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="card app-card p-3 border-start border-4 border-dark h-100 m-0 d-flex flex-row align-items-center justify-content-between">
+                            <div>
+                                <small class="text-muted fw-bold d-block text-uppercase">Total Pengiriman (<?= htmlspecialchars($periode_label) ?>)</small>
+                                <h3 class="fw-bold mb-0 text-dark fs-4 mt-1">
+                                    <?= number_format($dlh_total_pengiriman, 0, ',', '.') ?> <small class="fs-6 fw-normal text-muted">Pengiriman</small>
+                                </h3>
+                                <small class="text-muted" style="font-size: 0.78rem;">Total <?= number_format($dlh_total_armada, 0, ',', '.') ?> Armada beroperasi</small>
+                            </div>
+                            <div class="bg-dark-subtle text-dark rounded-circle d-flex align-items-center justify-content-center" style="width: 48px; height: 48px; flex-shrink: 0;">
+                                <i class="fa-solid fa-truck-fast fs-4"></i>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            <?php endif; ?>
+
             <div class="row g-4 mb-4">
 
                 <?php if (in_array($user_role, ['petugas input', 'petugas_lapangan'])): ?>
@@ -708,7 +870,6 @@ if ($is_logged_in) {
 
                             <form method="POST" action="" enctype="multipart/form-data" id="formSubmitSampah">
                                 <input type="hidden" name="action" value="submit_sampah">
-                                <!-- INPUT HIDDEN HASIL RESIZE FOTO JS -->
                                 <input type="hidden" name="bukti_foto_resized" id="bukti_foto_resized">
 
                                 <div class="mb-2">
@@ -859,12 +1020,47 @@ if ($is_logged_in) {
                             </div>
                         </div>
 
-                        <div class="<?= in_array($user_role, ['petugas input', 'petugas_lapangan']) ? 'col-12' : 'col-md-6 mx-auto' ?>">
-                            <div class="app-card d-flex flex-column justify-content-center align-items-center" style="min-height: 220px;">
-                                <h6 class="fw-bold mb-2 text-center w-100">Komposisi Sampah Masuk</h6>
-                                <canvas id="pieChart" style="max-height: 180px;"></canvas>
+                        <?php if ($user_role === 'DLH'): ?>
+                            <!-- GRID CHART KHUSUS USER DLH -->
+                            <div class="col-lg-4">
+                                <div class="app-card h-100 m-0 d-flex flex-column justify-content-center align-items-center">
+                                    <h6 class="fw-bold mb-2 text-center w-100">Komposisi Sampah Masuk</h6>
+                                    <div style="position: relative; height: 240px; width: 100%;">
+                                        <canvas id="pieChart"></canvas>
+                                    </div>
+                                </div>
                             </div>
-                        </div>
+                            <div class="col-lg-8">
+                                <div class="app-card h-100 m-0 d-flex flex-column justify-content-center">
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <h6 class="fw-bold m-0"><i class="fa-solid fa-chart-column text-primary me-2"></i>Tren Pengiriman Sampah</h6>
+                                        <span class="badge bg-primary-subtle text-primary"><?= $is_grouped_by_month ? 'Per Bulan' : 'Per Tanggal' ?></span>
+                                    </div>
+                                    <div style="position: relative; height: 240px; width: 100%;">
+                                        <canvas id="trenBarChart"></canvas>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="col-12 mt-3">
+                                <div class="app-card m-0">
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <h6 class="fw-bold m-0"><i class="fa-solid fa-scale-balanced text-success me-2"></i>Comparison Chart Kinerja TPS3R (Kg)</h6>
+                                        <span class="badge bg-success-subtle text-success">Komposisi per TPS</span>
+                                    </div>
+                                    <div style="position: relative; height: 280px; width: 100%;">
+                                        <canvas id="tpsComparisonChart"></canvas>
+                                    </div>
+                                </div>
+                            </div>
+                        <?php else: ?>
+                            <!-- CHART DEFAULT UNTUK ROLE SELAIN DLH -->
+                            <div class="<?= in_array($user_role, ['petugas input', 'petugas_lapangan']) ? 'col-12' : 'col-md-6 mx-auto' ?>">
+                                <div class="app-card d-flex flex-column justify-content-center align-items-center" style="min-height: 220px;">
+                                    <h6 class="fw-bold mb-2 text-center w-100">Komposisi Sampah Masuk</h6>
+                                    <canvas id="pieChart" style="max-height: 180px;"></canvas>
+                                </div>
+                            </div>
+                        <?php endif; ?>
                     </div>
                 </div>
 
@@ -1073,7 +1269,6 @@ if ($is_logged_in) {
             }
         }
 
-        // FUNGSI UTAMA: KOMPRESI GAMBAR DI HP SEBELUM SUBMIT SISI CLIENT
         function kompresDanPreviewJS(input, containerId, imgId, hiddenInputId, btnId) {
             if (input.files && input.files[0]) {
                 const file = input.files[0];
@@ -1090,7 +1285,7 @@ if ($is_logged_in) {
                         const canvas = document.createElement('canvas');
                         let width = img.width;
                         let height = img.height;
-                        const maxDim = 1024; // Resolusi maksimum 1024px
+                        const maxDim = 1024;
 
                         if (width > maxDim || height > maxDim) {
                             if (width >= height) {
@@ -1108,7 +1303,6 @@ if ($is_logged_in) {
                         const ctx = canvas.getContext('2d');
                         ctx.drawImage(img, 0, 0, width, height);
 
-                        // Kompresi kualitas JPEG ke 70%
                         const compressedBase64 = canvas.toDataURL('image/jpeg', 0.7);
 
                         document.getElementById(imgId).src = compressedBase64;
@@ -1139,6 +1333,7 @@ if ($is_logged_in) {
         <?php if ($is_logged_in): ?>
             const totalSampah = <?= $tot_keseluruhan > 0 ? $tot_keseluruhan : 1 ?>;
 
+            // 1. PIE / DOUGHNUT CHART KOMPOSISI SAMPAH
             const ctxPie = document.getElementById('pieChart').getContext('2d');
             new Chart(ctxPie, {
                 type: 'doughnut',
@@ -1174,6 +1369,143 @@ if ($is_logged_in) {
                     }
                 }
             });
+
+            <?php if ($user_role === 'DLH'): ?>
+                // 2. BAR CHART TREN PENGIRIMAN (DLH)
+                const ctxTren = document.getElementById('trenBarChart').getContext('2d');
+                new Chart(ctxTren, {
+                    type: 'bar',
+                    data: {
+                        labels: <?= json_encode($chart_tren_labels) ?>,
+                        datasets: [{
+                                label: 'Jumlah Pengiriman ',
+                                data: <?= json_encode($chart_tren_ritase) ?>,
+                                backgroundColor: 'rgba(13, 110, 253, 0.8)',
+                                borderRadius: 6,
+                                yAxisID: 'y'
+                            },
+                            {
+                                label: 'Total Berat (Kg)',
+                                data: <?= json_encode($chart_tren_berat) ?>,
+                                backgroundColor: 'rgba(25, 135, 84, 0.8)',
+                                borderRadius: 6,
+                                yAxisID: 'y1'
+                            }
+                        ]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        interaction: {
+                            mode: 'index',
+                            intersect: false
+                        },
+                        scales: {
+                            y: {
+                                type: 'linear',
+                                display: true,
+                                position: 'left',
+                                beginAtZero: true,
+                                ticks: {
+                                    stepSize: 1
+                                },
+                                title: {
+                                    display: true,
+                                    text: 'Pengiriman (Kali)'
+                                }
+                            },
+                            y1: {
+                                type: 'linear',
+                                display: true,
+                                position: 'right',
+                                beginAtZero: true,
+                                grid: {
+                                    drawOnChartArea: false
+                                },
+                                title: {
+                                    display: true,
+                                    text: 'Berat (Kg)'
+                                }
+                            }
+                        },
+                        plugins: {
+                            legend: {
+                                position: 'top'
+                            }
+                        }
+                    }
+                });
+
+                // 3. COMPARISON CHART KINERJA TPS3R (DLH)
+                const ctxTpsComp = document.getElementById('tpsComparisonChart').getContext('2d');
+                new Chart(ctxTpsComp, {
+                    type: 'bar',
+                    data: {
+                        labels: <?= json_encode($chart_tps_labels) ?>,
+                        datasets: [{
+                                label: 'Organik (Kg)',
+                                data: <?= json_encode($chart_tps_organik) ?>,
+                                backgroundColor: '#198754',
+                                borderRadius: 4
+                            },
+                            {
+                                label: 'Anorganik (Kg)',
+                                data: <?= json_encode($chart_tps_anorganik) ?>,
+                                backgroundColor: '#ffc107',
+                                borderRadius: 4
+                            },
+                            {
+                                label: 'Residu (Kg)',
+                                data: <?= json_encode($chart_tps_residu) ?>,
+                                backgroundColor: '#dc3545',
+                                borderRadius: 4
+                            },
+                            {
+                                label: 'Lainnya (Kg)',
+                                data: <?= json_encode($chart_tps_lainnya) ?>,
+                                backgroundColor: '#6c757d',
+                                borderRadius: 4
+                            }
+                        ]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        interaction: {
+                            mode: 'index',
+                            intersect: false
+                        },
+                        scales: {
+                            x: {
+                                stacked: false
+                            },
+                            y: {
+                                beginAtZero: true,
+                                title: {
+                                    display: true,
+                                    text: 'Berat Sampah (Kg)'
+                                }
+                            }
+                        },
+                        plugins: {
+                            legend: {
+                                position: 'top'
+                            },
+                            tooltip: {
+                                callbacks: {
+                                    footer: function(tooltipItems) {
+                                        let total = 0;
+                                        tooltipItems.forEach(item => {
+                                            total += item.parsed.y;
+                                        });
+                                        return 'Total TPS: ' + total.toLocaleString('id-ID') + ' Kg';
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            <?php endif; ?>
         <?php endif; ?>
     </script>
 </body>
