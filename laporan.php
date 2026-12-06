@@ -665,7 +665,7 @@ if ($is_twc_role) {
                         <span class="badge bg-light text-success ms-1"><?= htmlspecialchars($user_role) ?></span>
                     </span>
                     <?php if ($is_twc_role): ?>
-                        <a href="dashboard_sampah.php" class="btn btn-sm btn-light text-success fw-bold">
+                        <a href="input_tps.php" class="btn btn-sm btn-light text-success fw-bold">
                             <i class="fa-solid fa-arrow-left me-1"></i> Dashboard
                         </a>
                     <?php endif; ?>
