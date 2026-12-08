@@ -104,7 +104,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $is_password_valid = password_verify($pass, $user['password']) || ($pass === $user['password']);
 
             if ($is_password_valid) {
-                // Cek khusus role TWC
                 if (strtoupper(trim($user['role'] ?? '')) !== 'TWC') {
                     $pesan_error = "Akses ditolak! Halaman laporan ini khusus untuk akun TWC.";
                 } else {
@@ -237,7 +236,6 @@ if ($is_twc_role) {
             $monitored_tps_list[intval($m_tps['id_tps'])] = $m_tps['nama_tps'];
         }
 
-        // Bangun kerangka tanggal/bulan dari response API
         if ($is_grouped_by_month) {
             foreach (($api_response['tren_pengiriman_bulanan'] ?? []) as $tb) {
                 $p_key   = $tb['periode'];
@@ -266,7 +264,6 @@ if ($is_twc_role) {
             }
         }
 
-        // Fallback jika API tidak mengirim kerangka kalender saat bulan & tahun dipilih
         if (empty($tren_map) && !empty($f_bulan) && !empty($f_tahun)) {
             $days_in_month = cal_days_in_month(CAL_GREGORIAN, intval($f_bulan), intval($f_tahun));
             for ($d = 1; $d <= $days_in_month; $d++) {
@@ -282,7 +279,6 @@ if ($is_twc_role) {
             }
         }
 
-        // Inisialisasi matriks harian per TPS
         foreach ($monitored_tps_list as $m_id => $m_name) {
             $tps_daily_matrix[$m_id] = [];
             foreach ($tren_map as $t_key => $t_item) {
@@ -296,7 +292,6 @@ if ($is_twc_role) {
             }
         }
 
-        // Isi transaksi ke dalam matriks
         foreach ($data_sampah as $row) {
             $t_kg       = $row['berat_organik'] + $row['berat_anorganik'] + $row['berat_residu'] + $row['berat_lainnya'];
             $id_tps_row = intval($row['id_tps']);
@@ -360,7 +355,6 @@ if ($is_twc_role) {
 
         ksort($tren_map);
 
-        // Hitung daftar TPS tidak mengirim per tanggal/bulan untuk baris footer matriks
         foreach ($tren_map as $t_key => &$t_item) {
             $missing_names = [];
             foreach ($monitored_tps_list as $m_id => $m_name) {
@@ -382,7 +376,6 @@ if ($is_twc_role) {
         }
         unset($t_item);
 
-        // Bagi kolom menjadi 2 bagian (misal Tgl 1-15 dan Tgl 16-31) jika kolom > 16 agar tidak memanjang ke kanan
         if (!$is_grouped_by_month && count($tren_map) > 16) {
             $matrix_chunks = array_chunk($tren_map, 15, true);
         } else {
@@ -398,7 +391,7 @@ if ($is_twc_role) {
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
     <title>Matriks Status & Kategori Pengiriman TPS3R (TWC) - <?= htmlspecialchars($periode_teks) ?></title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css">
@@ -410,6 +403,7 @@ if ($is_twc_role) {
             font-family: 'Plus Jakarta Sans', sans-serif;
             background-color: #f1f5f9;
             color: #1e293b;
+            -webkit-tap-highlight-color: transparent;
         }
 
         .report-container {
@@ -464,10 +458,21 @@ if ($is_twc_role) {
             margin-bottom: 8px;
         }
 
-        /* Styling Tabel Matriks */
+        /* =========================================================
+           STYLING TABEL MATRIKS RESPONSIF & STICKY COLUMN DI HP
+           ========================================================= */
+        .table-responsive-matrix {
+            width: 100%;
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+            border-radius: 8px;
+            border: 1px solid #cbd5e1;
+        }
+
         .matrix-table {
             font-size: 0.75rem;
-            border-collapse: collapse;
+            border-collapse: separate;
+            border-spacing: 0;
             width: 100%;
             table-layout: fixed;
             background-color: #ffffff;
@@ -475,7 +480,8 @@ if ($is_twc_role) {
 
         .matrix-table th,
         .matrix-table td {
-            border: 1px solid #94a3b8 !important;
+            border-right: 1px solid #94a3b8 !important;
+            border-bottom: 1px solid #94a3b8 !important;
             padding: 6px 3px;
             text-align: center;
             vertical-align: middle;
@@ -487,19 +493,23 @@ if ($is_twc_role) {
             font-weight: 700;
             color: #0f172a;
             font-size: 0.72rem;
+            border-top: none !important;
         }
 
         .matrix-tps-col {
             width: 165px;
+            min-width: 165px;
             text-align: left !important;
             font-weight: 700;
             background-color: #f8fafc !important;
-            padding-left: 8px !important;
+            padding-left: 10px !important;
+            padding-right: 8px !important;
             font-size: 0.75rem;
         }
 
         .matrix-sum-col {
             width: 58px;
+            min-width: 58px;
             font-size: 0.72rem;
         }
 
@@ -542,7 +552,82 @@ if ($is_twc_role) {
             opacity: 0.9;
         }
 
-        /* Mode Snapshot Foto proporsional (1120px lebar A4) */
+        /* =========================================================
+           OPTIMASI KHUSUS LAYAR HP (MOBILE VIEWPORT < 768px)
+           ========================================================= */
+        @media (max-width: 767.98px) {
+            .app-card {
+                padding: 14px;
+                border-radius: 12px;
+                margin-bottom: 14px;
+            }
+
+            /* Paksa tabel punya lebar minimal yang lega agar sel tanggal tidak gepeng */
+            .matrix-table {
+                min-width: 960px;
+            }
+
+            /* Sticky Kolom Pertama (Nama TPS3R) agar tetap terlihat saat digeser ke kanan */
+            .matrix-table th.matrix-tps-col,
+            .matrix-table td.matrix-tps-col {
+                position: sticky;
+                left: 0;
+                z-index: 3;
+                width: 135px;
+                min-width: 135px;
+                max-width: 135px;
+                font-size: 0.72rem;
+                box-shadow: 3px 0 6px -2px rgba(15, 23, 42, 0.12);
+            }
+
+            .matrix-table thead th.matrix-tps-col {
+                z-index: 4;
+                background-color: #f1f5f9 !important;
+            }
+
+            /* Form select lebih nyaman disentuh jari (min-height 40px, font 14px+) */
+            .form-select-sm {
+                font-size: 0.85rem !important;
+                padding: 8px 10px !important;
+                min-height: 40px;
+            }
+
+            .report-title-mobile {
+                font-size: 0.98rem !important;
+                line-height: 1.3;
+            }
+
+            .summary-box-mobile {
+                width: 100%;
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+                padding: 8px 12px;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                text-align: left !important;
+            }
+        }
+
+        @media (max-width: 576px) {
+            .header-logo-img {
+                height: 26px;
+            }
+
+            .login-logo-img {
+                height: 34px;
+                max-width: 85px;
+            }
+
+            .navbar-brand {
+                font-size: 0.85rem !important;
+            }
+        }
+
+        /* =========================================================
+           MODE SNAPSHOT FOTO PROPORSIONAL (1120px LEBAR A4)
+           ========================================================= */
         .snapshot-mode {
             width: 1120px !important;
             max-width: 1120px !important;
@@ -550,22 +635,25 @@ if ($is_twc_role) {
             padding: 24px !important;
             border-radius: 0 !important;
             box-shadow: none !important;
-            margin: 0 auto !important;
+            margin: 0 !important;
         }
 
-        .snapshot-mode .table-responsive {
+        .snapshot-mode .table-responsive-matrix {
             overflow: visible !important;
+            border: none !important;
         }
 
-        @media (max-width: 576px) {
-            .header-logo-img {
-                height: 28px;
-            }
+        .snapshot-mode .matrix-table {
+            min-width: 100% !important;
+            width: 100% !important;
+        }
 
-            .login-logo-img {
-                height: 34px;
-                max-width: 85px;
-            }
+        .snapshot-mode .matrix-tps-col {
+            position: static !important;
+            box-shadow: none !important;
+            width: 165px !important;
+            min-width: 165px !important;
+            max-width: none !important;
         }
 
         /* ==============================================================
@@ -621,11 +709,13 @@ if ($is_twc_role) {
                 box-shadow: none !important;
             }
 
-            .table-responsive {
+            .table-responsive-matrix {
                 overflow: visible !important;
+                border: none !important;
             }
 
             .matrix-table {
+                min-width: 100% !important;
                 width: 100% !important;
                 table-layout: fixed !important;
                 font-size: 0.72rem !important;
@@ -637,7 +727,10 @@ if ($is_twc_role) {
             }
 
             .matrix-tps-col {
+                position: static !important;
                 width: 160px !important;
+                min-width: 160px !important;
+                max-width: none !important;
             }
 
             .matrix-sum-col {
@@ -649,28 +742,28 @@ if ($is_twc_role) {
 
 <body class="pb-5">
 
-    <!-- NAVBAR ATAS (OTOMATIS HILANG SAAT PRINT/PDF) -->
-    <nav class="navbar navbar-dark bg-success shadow-sm mb-4 d-print-none">
-        <div class="container-fluid px-2 px-md-4 d-flex justify-content-between align-items-center">
+    <!-- NAVBAR ATAS (RESPONSIF HP & DESKTOP) -->
+    <nav class="navbar navbar-dark bg-success shadow-sm mb-3 mb-md-4 d-print-none">
+        <div class="container-fluid px-2 px-md-4 d-flex flex-wrap justify-content-between align-items-center gap-2">
             <div class="d-flex align-items-center gap-2">
                 <img src="img/injourney.png" alt="InJourney" class="header-logo-img bg-white p-1 rounded" onerror="this.style.display='none';">
                 <span class="navbar-brand fw-bold m-0 fs-6">
-                    <i class="fa-solid fa-table-cells me-2"></i>Laporan Matriks Pengiriman TPS3R (TWC)
+                    <i class="fa-solid fa-table-cells me-1 me-md-2"></i>Matriks TPS3R <span class="d-none d-sm-inline">(TWC)</span>
                 </span>
             </div>
-            <div class="d-flex align-items-center gap-2 gap-md-3">
+            <div class="d-flex align-items-center gap-1 gap-md-3">
                 <?php if ($is_logged_in): ?>
-                    <span class="small text-white d-none d-md-inline">
+                    <span class="small text-white d-none d-lg-inline">
                         <i class="fa-solid fa-user me-1"></i> <?= htmlspecialchars($_SESSION['nama_petugas'] ?? $_SESSION['nama_tps']) ?>
                         <span class="badge bg-light text-success ms-1"><?= htmlspecialchars($user_role) ?></span>
                     </span>
                     <?php if ($is_twc_role): ?>
-                        <a href="input_tps.php" class="btn btn-sm btn-light text-success fw-bold">
-                            <i class="fa-solid fa-arrow-left me-1"></i> Dashboard
+                        <a href="input_tps.php" class="btn btn-sm btn-light text-success fw-bold px-2 px-md-3" title="Kembali ke Dashboard">
+                            <i class="fa-solid fa-arrow-left"></i><span class="d-none d-sm-inline ms-1">Dashboard</span>
                         </a>
                     <?php endif; ?>
-                    <a href="?logout=1" class="btn btn-sm btn-light text-danger fw-bold">
-                        <i class="fa-solid fa-power-off me-1"></i> Keluar
+                    <a href="?logout=1" class="btn btn-sm btn-light text-danger fw-bold px-2 px-md-3" title="Keluar">
+                        <i class="fa-solid fa-power-off"></i><span class="d-none d-sm-inline ms-1">Keluar</span>
                     </a>
                 <?php endif; ?>
                 <img src="img/Prambanan.png" alt="Prambanan" class="header-logo-img bg-white p-1 rounded" onerror="this.style.display='none';">
@@ -678,10 +771,10 @@ if ($is_twc_role) {
         </div>
     </nav>
 
-    <div class="container-fluid px-3 px-md-4 report-container">
+    <div class="container-fluid px-2 px-sm-3 px-md-4 report-container">
 
         <?php if (!empty($pesan_error)): ?>
-            <div class="alert alert-danger alert-dismissible fade show rounded-3 shadow-sm mb-4 d-print-none" role="alert">
+            <div class="alert alert-danger alert-dismissible fade show rounded-3 shadow-sm mb-3 d-print-none small" role="alert">
                 <i class="fa-solid fa-triangle-exclamation me-2"></i> <?= $pesan_error ?>
                 <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
             </div>
@@ -689,8 +782,8 @@ if ($is_twc_role) {
 
         <?php if (!$is_logged_in): ?>
             <!-- FORM LOGIN KHUSUS TWC -->
-            <div class="row justify-content-center py-5">
-                <div class="col-12 col-sm-8 col-md-5 col-lg-4">
+            <div class="row justify-content-center py-4 py-md-5 mx-0">
+                <div class="col-12 col-sm-8 col-md-5 col-lg-4 px-1">
                     <div class="app-card p-4 shadow">
                         <div class="text-center mb-4">
                             <div class="d-flex align-items-center justify-content-center gap-2 gap-sm-3 mb-3 flex-nowrap">
@@ -709,11 +802,11 @@ if ($is_twc_role) {
                             <input type="hidden" name="action" value="login">
                             <div class="mb-3">
                                 <label class="form-label fw-semibold small text-secondary">Username</label>
-                                <input type="text" name="username" class="form-control" placeholder="Username TWC Anda" required>
+                                <input type="text" name="username" class="form-control" placeholder="Username TWC Anda" autocomplete="username" required>
                             </div>
                             <div class="mb-4">
                                 <label class="form-label fw-semibold small text-secondary">Password</label>
-                                <input type="password" name="password" class="form-control" placeholder="••••••••" required>
+                                <input type="password" name="password" class="form-control" placeholder="••••••••" autocomplete="current-password" required>
                             </div>
                             <button type="submit" class="btn btn-success w-100 py-2 fw-bold">
                                 <i class="fa-solid fa-right-to-bracket me-2"></i>Masuk Aplikasi
@@ -725,8 +818,8 @@ if ($is_twc_role) {
 
         <?php elseif (!$is_twc_role): ?>
             <!-- BLOKIR JIKA SUDAH LOGIN DENGAN ROLE SELAIN TWC -->
-            <div class="row justify-content-center py-5">
-                <div class="col-12 col-sm-9 col-md-6 col-lg-5">
+            <div class="row justify-content-center py-4 py-md-5 mx-0">
+                <div class="col-12 col-sm-9 col-md-6 col-lg-5 px-1">
                     <div class="app-card p-4 text-center border-danger border-2 shadow-sm">
                         <div class="d-inline-flex align-items-center justify-content-center bg-danger-subtle text-danger rounded-circle mb-3" style="width: 56px; height: 56px;">
                             <i class="fa-solid fa-lock fs-3"></i>
@@ -737,7 +830,7 @@ if ($is_twc_role) {
                             Akun Anda saat ini terdaftar sebagai <strong><?= htmlspecialchars($user_role) ?></strong>.
                         </p>
                         <div class="d-flex justify-content-center gap-2">
-                            <a href="?logout=1" class="btn btn-danger btn-sm fw-bold px-3">
+                            <a href="?logout=1" class="btn btn-danger btn-sm fw-bold px-3 py-2">
                                 <i class="fa-solid fa-right-from-bracket me-1"></i> Keluar &amp; Login Akun TWC
                             </a>
                         </div>
@@ -747,24 +840,30 @@ if ($is_twc_role) {
 
         <?php else: ?>
 
-            <!-- PANEL FILTER BULAN, TAHUN & TOMBOL EKSPOR (OTOMATIS HILANG SAAT PRINT/PDF) -->
+            <!-- PANEL FILTER BULAN, TAHUN & TOMBOL EKSPOR (RESPONSIF MOBILE) -->
             <div class="app-card d-print-none">
-                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 pb-2 border-bottom">
+                <div class="d-flex flex-column flex-md-row justify-content-between align-items-stretch align-items-md-center gap-2 mb-3 pb-2 border-bottom">
                     <h6 class="fw-bold m-0 text-dark">
-                        <i class="fa-solid fa-filter text-success me-2"></i>Filter Periode & Ekspor Laporan
+                        <i class="fa-solid fa-filter text-success me-2"></i>Filter Periode &amp; Ekspor
                     </h6>
 
-                    <!-- 3 TOMBOL EKSPOR: FOTO, WORD, PDF -->
-                    <div class="d-flex flex-wrap gap-2">
-                        <button type="button" id="btnExportFoto" onclick="exportToPhoto()" class="btn btn-warning btn-sm fw-bold text-dark">
-                            <i class="fa-solid fa-camera me-1"></i> Ekspor Foto (PNG)
-                        </button>
-                        <button type="button" onclick="exportToWord()" class="btn btn-primary btn-sm fw-bold">
-                            <i class="fa-solid fa-file-word me-1"></i> Ekspor Word (.doc)
-                        </button>
-                        <button type="button" onclick="window.print()" class="btn btn-danger btn-sm fw-bold">
-                            <i class="fa-solid fa-file-pdf me-1"></i> Ekspor PDF
-                        </button>
+                    <!-- 3 TOMBOL EKSPOR: RAPI DI HP & DESKTOP -->
+                    <div class="row g-1 g-sm-2">
+                        <div class="col-4 col-sm-auto">
+                            <button type="button" id="btnExportFoto" onclick="exportToPhoto()" class="btn btn-warning btn-sm fw-bold text-dark w-100 py-2 py-sm-1">
+                                <i class="fa-solid fa-camera me-1"></i><span class="d-none d-sm-inline">Ekspor </span>Foto
+                            </button>
+                        </div>
+                        <div class="col-4 col-sm-auto">
+                            <button type="button" onclick="exportToWord()" class="btn btn-primary btn-sm fw-bold w-100 py-2 py-sm-1">
+                                <i class="fa-solid fa-file-word me-1"></i><span class="d-none d-sm-inline">Ekspor </span>Word
+                            </button>
+                        </div>
+                        <div class="col-4 col-sm-auto">
+                            <button type="button" onclick="window.print()" class="btn btn-danger btn-sm fw-bold w-100 py-2 py-sm-1">
+                                <i class="fa-solid fa-file-pdf me-1"></i><span class="d-none d-sm-inline">Ekspor </span>PDF
+                            </button>
+                        </div>
                     </div>
                 </div>
 
@@ -772,7 +871,7 @@ if ($is_twc_role) {
                     <div class="col-md-3 col-6">
                         <label class="form-label small fw-bold text-secondary mb-1">Bulan</label>
                         <select name="bulan" class="form-select form-select-sm" onchange="this.form.submit()">
-                            <option value="">-- Semua Bulan (Rekap Tahunan) --</option>
+                            <option value="">-- Semua Bulan --</option>
                             <?php foreach ($nama_bulan_id as $num_b => $nama_b): ?>
                                 <option value="<?= $num_b ?>" <?= (string)$f_bulan === (string)$num_b ? 'selected' : '' ?>>
                                     <?= $nama_b ?>
@@ -805,16 +904,16 @@ if ($is_twc_role) {
                     </div>
 
                     <div class="col-md-2 col-6">
-                        <label class="form-label small fw-bold text-secondary mb-1">Kategori Pengiriman</label>
+                        <label class="form-label small fw-bold text-secondary mb-1">Kategori</label>
                         <select name="filter_kategori" class="form-select form-select-sm" onchange="this.form.submit()">
-                            <option value="">-- Semua (Reguler & Event) --</option>
+                            <option value="">-- Semua --</option>
                             <option value="reguler" <?= $f_kategori === 'reguler' ? 'selected' : '' ?>>Reguler Saja</option>
                             <option value="event" <?= $f_kategori === 'event' ? 'selected' : '' ?>>Event Saja</option>
                         </select>
                     </div>
 
-                    <div class="col-md-2 col-12">
-                        <a href="<?= $_SERVER['PHP_SELF'] ?>" class="btn btn-outline-secondary btn-sm w-100">
+                    <div class="col-md-2 col-12 mt-2 mt-md-0">
+                        <a href="<?= $_SERVER['PHP_SELF'] ?>" class="btn btn-outline-secondary btn-sm w-100 py-2 py-md-1">
                             <i class="fa-solid fa-rotate-right me-1"></i> Reset Filter
                         </a>
                     </div>
@@ -828,36 +927,41 @@ if ($is_twc_role) {
 
                 <!-- KOP / HEADER LAPORAN RESMI & MATRIKS PENGIRIMAN -->
                 <div class="app-card mb-0">
-                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 pb-3 border-bottom border-2">
-                        <div class="d-flex align-items-center gap-3">
+                    <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3 pb-3 border-bottom border-2">
+                        <div class="d-flex align-items-center gap-2 gap-md-3">
                             <img src="img/injourney.png" alt="InJourney" class="header-logo-img" onerror="this.style.display='none';">
                             <div>
-                                <h5 class="fw-bold m-0 text-dark text-uppercase">Laporan Monitoring Status & Kategori Pengiriman TPS3R</h5>
-                                <div class="text-muted small mt-1">
+                                <h5 class="fw-bold m-0 text-dark text-uppercase report-title-mobile">
+                                    Laporan Monitoring Status &amp; Kategori Pengiriman TPS3R
+                                </h5>
+                                <div class="text-muted small mt-1" style="font-size: 0.78rem;">
                                     Periode: <strong class="text-success"><?= htmlspecialchars($periode_teks) ?></strong>
                                     &bull; Kategori: <strong><?= $f_kategori ? ucfirst($f_kategori) : 'Reguler & Event' ?></strong>
-                                    &bull; Dicetak: <?= date('d/m/Y H:i') ?> WIB
+                                    <span class="d-block d-sm-inline">
+                                        <span class="d-none d-sm-inline">&bull; </span>Dicetak: <?= date('d/m/Y H:i') ?> WIB
+                                    </span>
                                 </div>
                             </div>
                         </div>
-                        <div class="d-flex align-items-center gap-3">
-                            <div class="text-end small">
+
+                        <div class="d-flex align-items-center justify-content-between gap-3 w-100 w-md-auto">
+                            <div class="text-end small summary-box-mobile">
                                 <div>Total Bobot: <strong class="text-primary"><?= number_format($total_berat_all, 2, ',', '.') ?> Kg</strong></div>
                                 <div>Reguler: <strong><?= $total_kiriman_reguler ?>x</strong> &bull; Event: <strong><?= $total_kiriman_event ?>x</strong></div>
                             </div>
-                            <img src="img/Prambanan.png" alt="Prambanan" class="header-logo-img" onerror="this.style.display='none';">
+                            <img src="img/Prambanan.png" alt="Prambanan" class="header-logo-img d-none d-md-block" onerror="this.style.display='none';">
                         </div>
                     </div>
 
                     <!-- BAGIAN MATRIKS STATUS & KATEGORI PENGIRIMAN -->
                     <div class="mt-3">
-                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
                             <h6 class="fw-bold m-0 text-dark">
-                                <i class="fa-solid fa-table-cells text-success me-2"></i>Matriks Status & Kategori Pengiriman <?= $is_grouped_by_month ? 'Bulanan' : 'Harian' ?> TPS3R
+                                <i class="fa-solid fa-table-cells text-success me-2"></i>Matriks Pengiriman <?= $is_grouped_by_month ? 'Bulanan' : 'Harian' ?> TPS3R
                             </h6>
 
                             <!-- LEGENDA STATUS -->
-                            <div class="d-flex flex-wrap gap-2 align-items-center" style="font-size: 0.74rem;">
+                            <div class="d-flex flex-wrap gap-1 gap-sm-2 align-items-center" style="font-size: 0.72rem;">
                                 <span class="px-2 py-1 rounded border cell-reguler fw-semibold">
                                     ✓ Reguler
                                 </span>
@@ -865,12 +969,17 @@ if ($is_twc_role) {
                                     ★ Event
                                 </span>
                                 <span class="px-2 py-1 rounded border cell-mixed fw-semibold">
-                                    ✓ + ★ Reguler &amp; Event
+                                    ✓+★ Reg &amp; Evt
                                 </span>
                                 <span class="px-2 py-1 rounded border cell-kosong fw-semibold">
-                                    ✕ Tidak Mengirim
+                                    ✕ Kosong
                                 </span>
                             </div>
+                        </div>
+
+                        <!-- PETUNJUK GESER KHUSUS DI HP -->
+                        <div class="d-md-none text-muted mb-2 d-print-none" style="font-size: 0.73rem;">
+                            <i class="fa-solid fa-arrows-left-right text-success me-1"></i> Geser tabel ke kiri/kanan untuk melihat seluruh tanggal.
                         </div>
 
                         <?php if (empty($monitored_tps_list) || empty($tren_map)): ?>
@@ -894,7 +1003,7 @@ if ($is_twc_role) {
                                         </div>
                                     <?php endif; ?>
 
-                                    <div class="table-responsive">
+                                    <div class="table-responsive-matrix">
                                         <table class="matrix-table matrix-export-table" data-chunk-title="<?= htmlspecialchars($chunk_title) ?>">
                                             <thead>
                                                 <tr>
@@ -991,7 +1100,7 @@ if ($is_twc_role) {
                                     </div>
                                 </div>
                             <?php endforeach; ?>
-                            <div class="text-muted small mt-1" style="font-size: 0.72rem;">
+                            <div class="text-muted small mt-2" style="font-size: 0.72rem;">
                                 * Angka di dalam kotak menunjukkan total bobot pengiriman dalam satuan <strong>Kilogram (Kg)</strong>.
                             </div>
                         <?php endif; ?>
@@ -1010,24 +1119,42 @@ if ($is_twc_role) {
         const namaPeriodeFile = "<?= preg_replace('/[^A-Za-z0-9_-]/', '_', $periode_teks) ?>";
 
         // ==========================================
-        // 1. EKSPOR KE FOTO (PNG RESOLUSI TINGGI & PROPORSIONAL)
+        // 1. EKSPOR KE FOTO (PNG RESOLUSI TINGGI - AMAN DI HP & DESKTOP)
         // ==========================================
         async function exportToPhoto() {
             const btn = document.getElementById('btnExportFoto');
-            const target = document.getElementById('exportableReportArea');
+            const sourceEl = document.getElementById('exportableReportArea');
             const origText = btn.innerHTML;
 
             btn.disabled = true;
-            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Memproses Foto...';
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Proses...';
 
-            target.classList.add('snapshot-mode');
+            // Buat kloning tersembunyi berlebar desktop (1120px) agar hasil foto di HP tidak terpotong
+            const cloneWrapper = document.createElement('div');
+            cloneWrapper.style.position = 'fixed';
+            cloneWrapper.style.left = '-9999px';
+            cloneWrapper.style.top = '0';
+            cloneWrapper.style.width = '1120px';
+            cloneWrapper.style.zIndex = '-1';
+            cloneWrapper.style.background = '#ffffff';
+
+            const clonedTarget = sourceEl.cloneNode(true);
+            clonedTarget.classList.add('snapshot-mode');
+            // Tampilkan logo Prambanan pada mode snapshot meskipun di HP disembunyikan
+            clonedTarget.querySelectorAll('.d-none.d-md-block').forEach(el => {
+                el.classList.remove('d-none');
+            });
+
+            cloneWrapper.appendChild(clonedTarget);
+            document.body.appendChild(cloneWrapper);
 
             try {
-                await new Promise(resolve => setTimeout(resolve, 150));
-                const canvas = await html2canvas(target, {
+                await new Promise(resolve => setTimeout(resolve, 200));
+                const canvas = await html2canvas(clonedTarget, {
                     scale: 2,
                     useCORS: true,
                     backgroundColor: '#ffffff',
+                    width: 1120,
                     windowWidth: 1180
                 });
 
@@ -1038,7 +1165,7 @@ if ($is_twc_role) {
             } catch (err) {
                 alert('Gagal mengekspor ke foto: ' + err.message);
             } finally {
-                target.classList.remove('snapshot-mode');
+                document.body.removeChild(cloneWrapper);
                 btn.disabled = false;
                 btn.innerHTML = origText;
             }
