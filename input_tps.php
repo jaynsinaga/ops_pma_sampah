@@ -14,9 +14,10 @@ require_once '../../../config/database.php';
 $API_ENDPOINT_URL = 'https://opsprambo.my.id/pma/api_sampah.php';
 $API_SECRET_KEY   = 'TWC_TPS3R_2026_SECRET';
 
-$pesan_sukses = $_SESSION['flash_sukses'] ?? '';
-$pesan_error  = $_SESSION['flash_error'] ?? '';
-unset($_SESSION['flash_sukses'], $_SESSION['flash_error']);
+$pesan_sukses       = $_SESSION['flash_sukses'] ?? '';
+$pesan_error        = $_SESSION['flash_error'] ?? '';
+$show_popup_sukses  = $_SESSION['flash_popup_submit'] ?? false;
+unset($_SESSION['flash_sukses'], $_SESSION['flash_error'], $_SESSION['flash_popup_submit']);
 
 // ==========================================
 // 2. FUNGSI KOMPRESI GAMBAR & HELPER API
@@ -238,7 +239,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $stmt_insert = $pdo->prepare("INSERT INTO pma_sampah (id_tps, user_id, asal_sampah, jumlah_armada, berat_organik, berat_anorganik, berat_residu, berat_lainnya, created_at, bukti_foto, masukan) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
                 $stmt_insert->execute([$id_tps, $user_id, $asal_sampah, $jumlah_armada, $organik, $anorganik, $residu, $lainnya, $created_at, $nama_foto, $masukan]);
 
-                $_SESSION['flash_sukses'] = "Data pengiriman sampah berhasil ditambahkan!";
+                $_SESSION['flash_sukses']       = "Data pengiriman sampah berhasil dikirim dan tersimpan!";
+                $_SESSION['flash_popup_submit'] = true;
                 header("Location: " . $_SERVER['PHP_SELF']);
                 exit;
             } catch (PDOException $e) {
@@ -356,6 +358,20 @@ if ($is_logged_in) {
     // SUMBER DATA 100% DARI API UNTUK ROLE DLH & TWC
     // ========================================================
     if ($is_monitor_role) {
+        // Ambil tarif asli dari database pma_master_tps
+        $tarif_master_map = [];
+        try {
+            $stmt_tarif = $pdo->query("SELECT id_tps, tarif_reguler, tarif_event FROM pma_master_tps");
+            while ($tr = $stmt_tarif->fetch(PDO::FETCH_ASSOC)) {
+                $tarif_master_map[intval($tr['id_tps'])] = [
+                    'tarif_reguler' => floatval($tr['tarif_reguler']),
+                    'tarif_event'   => floatval($tr['tarif_event']),
+                ];
+            }
+        } catch (PDOException $e) {
+            // Fallback ke nilai default jika tabel tidak dapat diakses
+        }
+
         $api_response = fetchMonitoringApi($API_ENDPOINT_URL, $API_SECRET_KEY, [
             'tgl_mulai' => $f_mulai,
             'tgl_akhir' => $f_akhir,
@@ -399,15 +415,17 @@ if ($is_logged_in) {
                     continue;
                 }
 
-                $berat_obj = $item['berat_kg'] ?? [];
-                $foto_url  = $item['url_bukti_foto'] ?? '';
+                $berat_obj    = $item['berat_kg'] ?? [];
+                $foto_url     = $item['url_bukti_foto'] ?? '';
+                $tarif_reg_db = $tarif_master_map[$id_tps_item]['tarif_reguler'] ?? 400000;
+                $tarif_evt_db = $tarif_master_map[$id_tps_item]['tarif_event'] ?? 500000;
 
                 $data_sampah[] = [
                     'id'              => intval($item['id']),
                     'id_tps'          => $id_tps_item,
                     'nama_tps'        => $nama_tps_item,
-                    'tarif_reguler'   => 400000,
-                    'tarif_event'     => 500000,
+                    'tarif_reguler'   => $tarif_reg_db,
+                    'tarif_event'     => $tarif_evt_db,
                     'nama_petugas'    => $nama_ptg ?: '-',
                     'asal_sampah'     => $item['kategori'] ?? 'reguler',
                     'jumlah_armada'   => max(1, intval($item['jumlah_armada'] ?? 1)),
@@ -501,6 +519,41 @@ if ($is_logged_in) {
         }
 
         include 'template_invoice_tps.php';
+        exit;
+    }
+
+    // ================= EXPORT KWITANSI =================
+    if (isset($_GET['action']) && $_GET['action'] === 'export_kwitansi' && in_array($role_upper, ['TPS3R', 'TWC'])) {
+        $jenis = $_GET['jenis'] ?? 'reguler';
+
+        $filtered_data = array_filter($data_sampah, function ($item) use ($jenis) {
+            return $item['asal_sampah'] === $jenis;
+        });
+
+        $data_sampah_kwitansi = [];
+        $reguler_billed_kwitansi = [];
+        foreach ($filtered_data as $row) {
+            $tarif_reg = floatval($row['tarif_reguler'] ?? 400000);
+            $tarif_evt = floatval($row['tarif_event'] ?? 500000);
+            $armada    = max(1, intval($row['jumlah_armada'] ?? 1));
+
+            if ($jenis === 'reguler') {
+                $ym_key = $row['id_tps'] . '_' . date('Y-m', strtotime($row['created_at']));
+                if (!isset($reguler_billed_kwitansi[$ym_key])) {
+                    $row['total_biaya'] = $tarif_reg;
+                    $reguler_billed_kwitansi[$ym_key] = true;
+                } else {
+                    $row['total_biaya'] = 0;
+                }
+            } else {
+                $row['total_biaya'] = is_numeric($row['biaya_rupiah'] ?? null)
+                    ? floatval($row['biaya_rupiah'])
+                    : ($tarif_evt * $armada);
+            }
+            $data_sampah_kwitansi[] = $row;
+        }
+
+        include 'template_kwitansi_tps.php';
         exit;
     }
 
@@ -1012,6 +1065,71 @@ if ($is_logged_in) {
             object-fit: contain;
         }
 
+        /* Fullscreen Pop-up Berhasil Kirim */
+        .fullscreen-success-overlay {
+            position: fixed;
+            inset: 0;
+            width: 100vw;
+            height: 100vh;
+            background: rgba(15, 23, 42, 0.78);
+            backdrop-filter: blur(5px);
+            -webkit-backdrop-filter: blur(5px);
+            z-index: 9999;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            animation: fadeInOverlay 0.25s ease-out;
+        }
+
+        .fullscreen-success-card {
+            background: #ffffff;
+            border-radius: 24px;
+            max-width: 440px;
+            width: 100%;
+            padding: 36px 28px;
+            text-align: center;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.35);
+            position: relative;
+            animation: popInCard 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        .fullscreen-success-icon {
+            width: 84px;
+            height: 84px;
+            border-radius: 50%;
+            background: #dcfce7;
+            color: #16a34a;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 2.75rem;
+            margin-bottom: 18px;
+            box-shadow: 0 0 0 10px #f0fdf4;
+        }
+
+        @keyframes fadeInOverlay {
+            from {
+                opacity: 0;
+            }
+
+            to {
+                opacity: 1;
+            }
+        }
+
+        @keyframes popInCard {
+            from {
+                opacity: 0;
+                transform: scale(0.88) translateY(14px);
+            }
+
+            to {
+                opacity: 1;
+                transform: scale(1) translateY(0);
+            }
+        }
+
         /* Matriks Status Pengiriman (Siap Cetak PDF tanpa Hover) */
         .matrix-table {
             font-size: 0.72rem;
@@ -1120,6 +1238,23 @@ if ($is_logged_in) {
 </head>
 
 <body class="pb-5">
+    <!-- POP-UP FULLSCREEN SAAT BERHASIL MENGIRIM DATA SAMPAH -->
+    <?php if (!empty($pesan_sukses) && $show_popup_sukses): ?>
+        <div id="fullscreenSuccessModal" class="fullscreen-success-overlay d-print-none" onclick="if(event.target === this) tutupPopupSukses();">
+            <div class="fullscreen-success-card">
+                <button type="button" class="btn-close position-absolute top-0 end-0 m-3" aria-label="Tutup" onclick="tutupPopupSukses()"></button>
+                <div class="fullscreen-success-icon">
+                    <i class="fa-solid fa-check"></i>
+                </div>
+                <h4 class="fw-bold text-dark mb-2">Pengiriman Berhasil!</h4>
+                <p class="text-muted mb-4"><?= htmlspecialchars($pesan_sukses) ?></p>
+                <button type="button" class="btn btn-success btn-lg w-100 fw-bold rounded-3 shadow-sm" onclick="tutupPopupSukses()">
+                    <i class="fa-solid fa-eye me-2"></i> Tutup &amp; Lihat Halaman
+                </button>
+            </div>
+        </div>
+    <?php endif; ?>
+
     <nav class="navbar navbar-dark bg-success shadow-sm mb-4">
         <div class="container-fluid px-2 px-md-4 d-flex align-items-center justify-content-between">
             <a class="navbar-brand fw-bold d-flex align-items-center gap-2 m-0" href="#">
@@ -1150,7 +1285,7 @@ if ($is_logged_in) {
 
     <div class="container-fluid px-4">
 
-        <?php if (!empty($pesan_sukses)): ?>
+        <?php if (!empty($pesan_sukses) && !$show_popup_sukses): ?>
             <div class="alert alert-success alert-dismissible fade show rounded-3 shadow-sm mb-4 d-print-none" role="alert">
                 <i class="fa-solid fa-circle-check me-2"></i> <?= $pesan_sukses ?>
                 <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
@@ -1451,6 +1586,8 @@ if ($is_logged_in) {
                                                 <?php if ($role_upper !== 'DLH'): ?>
                                                     <a href="?<?= http_build_query(array_merge($_GET, ['action' => 'export_pdf', 'jenis' => 'reguler'])) ?>" target="_blank" class="btn btn-danger btn-sm"><i class="fa-solid fa-file-pdf me-1"></i> Invoice Reguler</a>
                                                     <a href="?<?= http_build_query(array_merge($_GET, ['action' => 'export_pdf', 'jenis' => 'event'])) ?>" target="_blank" class="btn btn-outline-danger btn-sm"><i class="fa-solid fa-file-pdf me-1"></i> Invoice Event</a>
+                                                    <a href="?<?= http_build_query(array_merge($_GET, ['action' => 'export_kwitansi', 'jenis' => 'reguler'])) ?>" target="_blank" class="btn btn-primary btn-sm"><i class="fa-solid fa-receipt me-1"></i> Kwitansi Reguler</a>
+                                                    <a href="?<?= http_build_query(array_merge($_GET, ['action' => 'export_kwitansi', 'jenis' => 'event'])) ?>" target="_blank" class="btn btn-outline-primary btn-sm"><i class="fa-solid fa-receipt me-1"></i> Kwitansi Event</a>
                                                 <?php endif; ?>
                                                 <a href="?<?= http_build_query(array_merge($_GET, ['action' => 'export_excel'])) ?>" class="btn btn-success btn-sm"><i class="fa-solid fa-file-excel me-1"></i> Cetak Excel</a>
                                             </div>
@@ -1784,6 +1921,63 @@ if ($is_logged_in) {
                 </div>
             </div>
 
+            <!-- TABEL TERPISAH KHUSUS CATATAN / MASUKAN -->
+            <?php
+            $data_catatan = array_values(array_filter($data_sampah, function ($item) {
+                return trim($item['masukan'] ?? '') !== '';
+            }));
+            ?>
+            <div class="app-card mt-4">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                    <h6 class="fw-bold m-0">
+                        <i class="fa-solid fa-comment-dots text-warning me-2"></i>Log Catatan &amp; Masukan Pengiriman
+                    </h6>
+                    <span class="badge bg-warning-subtle text-dark border border-warning-subtle">
+                        <?= count($data_catatan) ?> Catatan Ditemukan
+                    </span>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="table table-hover table-bordered align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th class="text-center" style="width: 50px;">No</th>
+                                <th style="width: 150px;">Tanggal &amp; Waktu</th>
+                                <th style="width: 180px;">Nama TPS</th>
+                                <th style="width: 160px;">Petugas Input</th>
+                                <th class="text-center" style="width: 110px;">Kategori</th>
+                                <th>Isi Catatan / Masukan</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php if (empty($data_catatan)): ?>
+                                <tr>
+                                    <td colspan="6" class="text-center text-muted py-3">
+                                        Belum ada catatan atau masukan pada periode filter ini.
+                                    </td>
+                                </tr>
+                            <?php else: ?>
+                                <?php $no_cat = 1;
+                                foreach ($data_catatan as $row_cat): ?>
+                                    <tr>
+                                        <td class="text-center"><?= $no_cat++ ?></td>
+                                        <td><?= date('d/m/Y H:i', strtotime($row_cat['created_at'])) ?></td>
+                                        <td class="fw-bold text-primary"><?= htmlspecialchars($row_cat['nama_tps']) ?></td>
+                                        <td><?= htmlspecialchars($row_cat['nama_petugas']) ?></td>
+                                        <td class="text-center">
+                                            <span class="badge <?= $row_cat['asal_sampah'] == 'event' ? 'bg-warning text-dark' : 'bg-info' ?>">
+                                                <?= ucfirst($row_cat['asal_sampah']) ?>
+                                            </span>
+                                        </td>
+                                        <td style="white-space: pre-line;"><?= htmlspecialchars($row_cat['masukan']) ?></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
             <!-- POP-UP MODAL PRATINJAU FOTO & MODAL EDIT SAMPAH -->
             <?php foreach ($data_sampah as $row):
                 $foto_src = $row['url_bukti_foto'] ?? (!empty($row['bukti_foto']) ? 'uploads_tps/' . $row['bukti_foto'] : '');
@@ -1894,6 +2088,19 @@ if ($is_logged_in) {
         if (typeof ChartDataLabels !== 'undefined') {
             Chart.register(ChartDataLabels);
         }
+
+        function tutupPopupSukses() {
+            const modalEl = document.getElementById('fullscreenSuccessModal');
+            if (modalEl) {
+                modalEl.style.display = 'none';
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape') {
+                tutupPopupSukses();
+            }
+        });
 
         function toggleArmadaInput(val, targetId) {
             const box = document.getElementById(targetId);
